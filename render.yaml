@@ -1,0 +1,12 @@
+# Render Blueprint: New -> Blueprint -> pick this repo.
+services:
+  - type: web
+    name: vardhan
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: GEMINI_API_KEY      # free key from aistudio.google.com; Render asks for it on first deploy
+        sync: false
+      - key: AI_PER_HOUR         # fresh AI answers per visitor per hour (cached answers are free)
+        value: "60"

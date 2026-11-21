@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vardhan: see the downside before you invest</title>
+<link rel="icon" href="../img/logo.png">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0D0A16; }
+  canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+  #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+          font: 15px/1.5 Inter, system-ui, sans-serif; color: #9890AE; background: #0D0A16; transition: opacity .5s; }
+  #boot img { width: 84px; height: 84px; border-radius: 22px; animation: breathe 2.4s ease-in-out infinite; }
+  #boot b { color: #F6F3FC; font-size: 26px; font-weight: 600; letter-spacing: -.01em; }
+  #bar { width: 240px; height: 4px; border-radius: 4px; background: #251D38; overflow: hidden; }
+  #bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #8B5CF6, #C084FC); transition: width .2s; }
+  #msg { max-width: 460px; text-align: center; }
+  #msg a { color: #A78BFA; }
+  @keyframes breathe { 50% { transform: scale(1.06) rotate(-3deg); } }
+</style>
+</head>
+<body>
+<div id="boot">
+  <img src="../img/logo.png" alt="">
+  <b>Vardhan</b>
+  <div id="bar"><i></i></div>
+  <div id="msg">Loading the app (about 3 MB, only the first time)...</div>
+</div>
+<canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+<script>
+  var boot = document.getElementById('boot'), bar = document.querySelector('#bar i'), msg = document.getElementById('msg');
+  function fail(html) { msg.innerHTML = html; bar.parentNode.style.display = 'none'; }
+  if (!window.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')
+    fail('This browser blocked the app from starting. Please open it in a recent Chrome, Edge, Firefox or Safari.');
+
+  /* Accounts, plans, investments and alerts live in /data, kept in the browser's IndexedDB. */
+  var saving = 0, again = false;
+  function save() {                       /* one copy at a time; if asked again meanwhile, copy once more after */
+    if (saving && Date.now() - saving < 5000) { again = true; return; }
+    saving = Date.now();
+    try { FS.syncfs(false, function (e) { saving = 0; if (e) console.warn('save failed', e); if (again) { again = false; save(); } }); }
+    catch (e) { saving = 0; }
+  }
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    preRun: [function () {
+      FS.mkdir('/data'); FS.mount(IDBFS, {}, '/data');
+      Module.addRunDependency('restore');
+      FS.syncfs(true, function () { Module.removeRunDependency('restore'); });
+    }],
+    postRun: [function () {
+      setInterval(save, 3000);
+      document.addEventListener('visibilitychange', function () { if (document.hidden) save(); });
+      window.addEventListener('pagehide', save);
+      boot.style.opacity = 0; setTimeout(function () { boot.remove(); }, 600);
+      Module.canvas.focus();
+    }],
+    setStatus: function (t) {
+      var m = t && t.match(/\((\d+(\.\d+)?)\/(\d+)\)/);
+      if (m) bar.style.width = (100 * m[1] / m[3]).toFixed(0) + '%';
+    },
+    totalDependencies: 0,
+    monitorRunDependencies: function () {},
+    onAbort: function () { fail('Something went wrong while starting. Please reload the page.'); },
+    print: function (t) { console.log(t); },
+    printErr: function (t) { console.warn(t); }
+  };
+  window.addEventListener('click', function () { Module.canvas.focus(); });
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>
