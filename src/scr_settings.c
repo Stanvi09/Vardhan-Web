@@ -20,9 +20,9 @@ void draw_settings(App *a, Rectangle r) {
     float x = A.x + 24, w = A.width - 48, yy = A.y + 20;
     text(F.s18, "AI that reads the news", x, yy, C_TEXT); yy += 38;
 #ifdef __EMSCRIPTEN__
-    const char *pv[] = { "Vardhan AI (built in)", "Other cloud AI", "Off" };   /* no Ollama in a browser */
-    const int pid[] = { AI_GEMINI, AI_OPENAI, AI_OFFLINE };
-    const int NP = 3;
+    const char *pv[] = { "Ollama (your computer)", "Vardhan AI (cloud)", "Other cloud AI", "Off" };
+    const int pid[] = { AI_LOCAL, AI_GEMINI, AI_OPENAI, AI_OFFLINE };
+    const int NP = 4;
 #else
     const char *pv[] = { "On-device AI", "Google Gemini", "Other cloud AI", "Off" };
     const int pid[] = { AI_LOCAL, AI_GEMINI, AI_OPENAI, AI_OFFLINE };
@@ -35,7 +35,29 @@ void draw_settings(App *a, Rectangle r) {
         if (pid[i] == AI_OPENAI && !strncmp(a->set_model, "gemini", 6)) snprintf(a->set_model, sizeof a->set_model, "gpt-4o-mini");
     }
     yy += 52;
-    if (a->ai.provider == AI_LOCAL) {
+    if (a->ai.provider == AI_LOCAL && WEB) {
+        /* the browser talks to Ollama on this computer; Ollama must allow this site once */
+        char o[120] = "this site";
+#ifdef __EMSCRIPTEN__
+        static char origin[120]; if (!origin[0]) web_origin(origin, sizeof origin); snprintf(o, sizeof o, "%s", origin);
+#endif
+        Rectangle hl = { x, yy, w, 186 };
+        rrect(hl, 12, fade(C_GAIN, 0.08f)); rline(hl, 12, fade(C_GAIN, 0.35f));
+        text(F.s14, "Ollama on your computer: free, no key, your data stays with you", hl.x + 16, hl.y + 12, C_GAIN);
+        text(F.r13, "One-time setup on the computer you browse from:", hl.x + 16, hl.y + 38, C_DIM);
+        text(F.r13, "1.  Install Ollama from ollama.com", hl.x + 16, hl.y + 58, C_TEXT);
+        char st[200]; snprintf(st, sizeof st, "2.  In a terminal run:   ollama pull %s", a->set_local[0] ? a->set_local : "llama3.2:3b");
+        text(F.r13, st, hl.x + 16, hl.y + 78, C_TEXT);
+        snprintf(st, sizeof st, "3.  Let this site use it: set OLLAMA_ORIGINS to  %s", o);
+        text(F.r13, st, hl.x + 16, hl.y + 98, C_TEXT);
+        text(F.r12, "Windows: System > Environment variables.  Mac: launchctl setenv OLLAMA_ORIGINS <address>", hl.x + 40, hl.y + 118, C_FAINT);
+        text(F.r13, "4.  Quit and reopen Ollama, then click Save and Test connection", hl.x + 16, hl.y + 140, C_TEXT);
+        text(F.r12, "If the browser asks to let this site reach apps on your device, choose Allow.", hl.x + 40, hl.y + 160, C_FAINT);
+        yy += 200;
+        text(F.m13, "Model", x, yy, C_DIM);
+        input((Rectangle){ x, yy + 20, w * 0.42f, 42 }, a->set_local, sizeof a->set_local, "llama3.2:3b", I_TEXT);
+        yy += 76;
+    } else if (a->ai.provider == AI_LOCAL) {
         Rectangle hl = { x, yy, w, 126 };
         rrect(hl, 12, fade(C_GAIN, 0.08f)); rline(hl, 12, fade(C_GAIN, 0.35f));
         text(F.s14, "Runs on this laptop: free, no key, no limits, works offline", hl.x + 16, hl.y + 12, C_GAIN);

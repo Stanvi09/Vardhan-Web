@@ -46,7 +46,8 @@ void plan_rebuild(App *a) {
 }
 
 /* ai: 0 = no news, 1 = automatic (on start), 2 = the user asked,
- *     3 = the daily IST refresh in the browser (AI only for stocks in your plan or portfolio).
+ *     3 = the daily IST refresh (AI only for stocks in your plan or portfolio: the browser's shared
+ *         quota, and Ollama, which reads about one stock a minute).
  * The AI reads a stock only after its fresh headlines have arrived (see apply_results).
  * On-device AI runs on the laptop's CPU, so it is never started automatically
  * for every stock: only for your own holdings, and only when you ask. */
@@ -58,7 +59,7 @@ void refresh_all(App *a, bool prices, int ai) {
         if (a->u->s[i].hidden) continue;
         bool mine = false; for (int k = 0; k < a->plan->npicks; k++) mine |= a->plan->picks[k].stock == i;
         for (Txn *t = a->port.head; t && !mine; t = t->next) mine |= !strcmp(t->sym, a->u->s[i].sym);
-        if (ai == 3) { if (cloud && mine) a->want_ai[i] = 1; }
+        if (ai == 3) { if ((cloud || local) && mine) a->want_ai[i] = 1; }      /* daily: just your stocks */
         else if (cloud || (local && ai == 2 && mine)) a->want_ai[i] = 1;
         net_enqueue(JOB_NEWS, i);
     }
@@ -402,11 +403,7 @@ static void daily_news(App *a) {
     int today = ist_today();
     if (a->news_day == today || net_pending_type(JOB_NEWS)) return;
     a->news_day = today; news_day_save(a);
-#ifdef __EMSCRIPTEN__
-    refresh_all(a, false, 3);
-#else
-    refresh_all(a, false, a->ai.provider != AI_OFFLINE ? 1 : 0);
-#endif
+    refresh_all(a, false, WEB || a->ai.provider == AI_LOCAL ? 3 : a->ai.provider != AI_OFFLINE ? 1 : 0);
 }
 
 /* ----------------------------------- main ----------------------------------- */

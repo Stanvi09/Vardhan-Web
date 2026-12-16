@@ -18,7 +18,9 @@
 #include "model.h"
 
 enum { AI_OFFLINE = 0, AI_GEMINI = 1, AI_OPENAI = 2, AI_LOCAL = 3 };
+#define OLLAMA_URL "http://localhost:11434"      /* in the browser too: Ollama on the visitor's own computer */
 #ifdef __EMSCRIPTEN__
+void web_origin(char *out, int n);              /* this site's address, for Ollama's OLLAMA_ORIGINS */
 #define WEB 1                                   /* the browser version */
 #define GEMINI_NAME "Vardhan AI"                /* Gemini through Vardhan's server, no key needed */
 #else

@@ -38,11 +38,7 @@ bool ist_is_today(const char *when) { char d[32]; ist_format(d, sizeof d, "%d %b
 /* ------------------------------- settings ------------------------------- */
 void settings_load(AiSettings *s, const char *dir) {
     memset(s, 0, sizeof *s);
-#ifdef __EMSCRIPTEN__
-    s->provider = AI_GEMINI;                      /* in the browser: the built-in AI on Vardhan's server */
-#else
-    s->provider = AI_LOCAL;
-#endif
+    s->provider = AI_LOCAL;                       /* Ollama: on this computer (desktop) or the visitor's computer (browser) */
     s->auto_refresh = true;
     s->theme = 2;                                 /* Amethyst */
     s->sound = 1;
@@ -65,9 +61,6 @@ void settings_load(AiSettings *s, const char *dir) {
         else if (!strcmp(line, "sound")) s->sound = atoi(v);
     }
     fclose(f);
-#ifdef __EMSCRIPTEN__
-    if (s->provider == AI_LOCAL) s->provider = AI_GEMINI;   /* a browser tab can't reach Ollama */
-#endif
 }
 
 /* Is there an AI that can answer? In the browser, Gemini works without a key
@@ -157,10 +150,14 @@ static char *read_file(const char *p, long *len) {
  * thread, so the page never freezes. The reply is also written to `out`. */
 static char *web_fetch(const char *method, const char *url, const char *hdr_file, const char *body_file, const char *out, int timeout) {
     static const char hexd[] = "0123456789ABCDEF";
-    char api[2600]; int k = snprintf(api, sizeof api, "/api/fetch?u=");
-    for (const unsigned char *c = (const unsigned char *)url; *c && k < (int)sizeof api - 4; c++) {
-        if ((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || strchr("-_.~", *c)) api[k++] = (char)*c;
-        else { api[k++] = '%'; api[k++] = hexd[*c >> 4]; api[k++] = hexd[*c & 15]; }
+    char api[2600]; int k = 0;
+    if (!strncmp(url, OLLAMA_URL, strlen(OLLAMA_URL))) k = snprintf(api, sizeof api, "%s", url);   /* Ollama on the visitor's own computer: straight there */
+    else {
+        k = snprintf(api, sizeof api, "/api/fetch?u=");
+        for (const unsigned char *c = (const unsigned char *)url; *c && k < (int)sizeof api - 4; c++) {
+            if ((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || strchr("-_.~", *c)) api[k++] = (char)*c;
+            else { api[k++] = '%'; api[k++] = hexd[*c >> 4]; api[k++] = hexd[*c & 15]; }
+        }
     }
     api[k] = 0;
     emscripten_fetch_attr_t at; emscripten_fetch_attr_init(&at);
@@ -193,6 +190,7 @@ static char *web_fetch(const char *method, const char *url, const char *hdr_file
     return res;
 }
 static char *http_get(const char *url, const char *out) { return web_fetch("GET", url, NULL, NULL, out, 30); }
+void web_origin(char *out, int n) { char *o = emscripten_run_script_string("self.location.origin"); snprintf(out, n, "%s", o ? o : "this site"); }
 static char *http_post(const char *url, const char *hdr_file, const char *body_file, const char *out, int timeout) {
     return web_fetch("POST", url, hdr_file, body_file, out, timeout);
 }
@@ -454,6 +452,7 @@ static void build_prompt(int i, char *out, int n) {
 /* One request to one provider. */
 static bool parse_stream(const char *nd, char *reply, int n);
 static bool call_ai(int provider, const char *prompt, char *reply, int n, char *msg, bool json, bool stream) {
+    if (WEB) stream = false;                                  /* a browser request gets the whole answer at once */
     char hdr[400], body[400], out[400];
     tmp(hdr, sizeof hdr, "hdr.txt"); tmp(body, sizeof body, "body.json"); tmp(out, sizeof out, "reply.json");
     if (stream && provider == AI_LOCAL) { tmp(out, sizeof out, "chat_stream.ndjson"); pthread_mutex_lock(&mx); snprintf(chat_stream, sizeof chat_stream, "%s", out); pthread_mutex_unlock(&mx); }
@@ -485,7 +484,7 @@ static bool call_ai(int provider, const char *prompt, char *reply, int n, char *
             cJSON_AddNumberToObject(op, "temperature", 0.2);
             cJSON_AddNumberToObject(op, "num_predict", json ? 600 : 220);
             cJSON_AddNumberToObject(op, "num_ctx", 4096);
-            snprintf(url, sizeof url, "http://localhost:11434/api/chat"); timeout = 300;
+            snprintf(url, sizeof url, OLLAMA_URL "/api/chat"); timeout = 300;
         } else {
             cJSON_AddNumberToObject(root, "temperature", 0.2);
             cJSON_AddBoolToObject(root, "stream", false);
@@ -590,8 +589,13 @@ static bool job_ai(int i, char *msg) {
 static bool job_test_ai(char *msg) {
     if (AI->provider == AI_LOCAL) {                  /* is Ollama running, and is the model installed? */
         char out[400]; tmp(out, sizeof out, "tags.json");
-        char *tags = http_get("http://localhost:11434/api/tags", out);
+        char *tags = http_get(OLLAMA_URL "/api/tags", out);
+#ifdef __EMSCRIPTEN__
+        if (!tags || !tags[0]) { free(tags); char o[120]; web_origin(o, sizeof o);
+            snprintf(msg, 200, "Can't reach Ollama on this computer. Is it open, and is OLLAMA_ORIGINS set to %s? See the steps in Settings.", o); return false; }
+#else
         if (!tags || !tags[0]) { free(tags); snprintf(msg, 200, "Ollama is not running. Install it from ollama.com and open it."); return false; }
+#endif
         bool have = false; char base[64]; snprintf(base, sizeof base, "%s", AI->local_model);
         cJSON *r = cJSON_Parse(tags), *m;
         cJSON_ArrayForEach(m, cJSON_GetObjectItem(r, "models")) {
