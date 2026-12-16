@@ -265,7 +265,7 @@ static void body(App *a, float ox, float oy, float pw, float ph, bool live) {
     char b[600];
 
     /* ---------------- nameplate with ears ---------------- */
-    time_t tt = time(NULL); struct tm *tm = localtime(&tt);
+    time_t tt = time(NULL) + IST_OFFSET; struct tm *tm = gmtime(&tt);      /* the paper is dated in IST */
     float ey = oy + 20;
     Rectangle earL = { L, ey, 178, 64 }, earR = { R - 178, ey, 178, 64 };
     DrawRectangleLinesEx(earL, 1, INK); DrawRectangleLinesEx(earR, 1, INK);
@@ -331,7 +331,7 @@ static void body(App *a, float ox, float oy, float pw, float ph, bool live) {
         char hl[200]; if (s->ai.headline[0]) snprintf(hl, sizeof hl, "%s", s->ai.headline); else headline(s, hl, sizeof hl);
         y += wrap(F.hd44, hl, L, y, CX(4) - gut - L, ink, 46) + 4;
         y += wrap(F.hi18, s->ai.summary, L, y, CX(4) - gut - L, ink2, 24) + 6;
-        snprintf(b, sizeof b, "By the VARDHAN AI DESK  \xc2\xb7  %s  \xc2\xb7  %s", s->ai.by, s->ai.when);
+        snprintf(b, sizeof b, "By the VARDHAN AI DESK  \xc2\xb7  %s  \xc2\xb7  %s%s", s->ai.by, s->ai.when, ist_is_today(s->ai.when) ? "" : "  \xc2\xb7  LAST KNOWN READING, NO NEWER NEWS");
         text(F.s13, b, L, y, ink2); y += 22;
         rule(L, y, CX(4) - gut - L, 1); y += 12;
 

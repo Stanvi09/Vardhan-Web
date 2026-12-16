@@ -89,6 +89,7 @@ typedef struct {
     unsigned char want_ai[MAX_STOCKS];   /* run the AI once this stock's news arrives */
     char  chat_live[2400];               /* streamed words so far */                     /* "building your plan" overlay start */                 /* background refresh counters */
     char last_update[32];
+    int   news_day; double news_check_t;    /* IST date of the last daily news refresh */
     JobResult log[12]; int nlog;
 } App;
 
@@ -114,6 +115,8 @@ void draw_plan(App *a, Rectangle r);
 void draw_home(App *a, Rectangle r);
 void nav_icon(int k, float cx, float cy, Color c);
 void port_attach(App *a, const char *profile_file);
+void sell_open(App *a, const char *sym);                 /* the sell drawer on Home */
+bool sell_advice_for(App *a, const char *sym, SellAdvice *out);   /* false if you don't hold it */
 void draw_ask(App *a, Rectangle r);
 void draw_vani_dock(App *a);
 Rectangle vani_dock_rect(App *a);

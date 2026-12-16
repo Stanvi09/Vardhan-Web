@@ -29,6 +29,12 @@ static bool running;
 static bool fresh_news[MAX_STOCKS];
 static char chat_q[16000], chat_answer[6000], chat_stream[400];         /* one chat question at a time */               /* headlines fetched this session */
 
+/* ---------------------------------- IST ---------------------------------- */
+static struct tm ist_tm(void) { time_t t = time(NULL) + IST_OFFSET; struct tm g; struct tm *p = gmtime(&t); g = *p; return g; }
+int ist_today(void) { struct tm g = ist_tm(); return (g.tm_year + 1900) * 10000 + (g.tm_mon + 1) * 100 + g.tm_mday; }
+void ist_format(char *out, int n, const char *fmt) { struct tm g = ist_tm(); strftime(out, (size_t)n, fmt, &g); }
+bool ist_is_today(const char *when) { char d[32]; ist_format(d, sizeof d, "%d %b %Y"); return when && strstr(when, d) != NULL; }
+
 /* ------------------------------- settings ------------------------------- */
 void settings_load(AiSettings *s, const char *dir) {
     memset(s, 0, sizeof *s);
@@ -242,7 +248,7 @@ bool net_parse_yahoo(const char *json, int *dates, float *closes, int *n, int ma
     return *n >= 30;
 }
 
-static void today_str(char *b, int n) { time_t t = time(NULL); strftime(b, n, "%d %b %Y %H:%M", localtime(&t)); }
+static void today_str(char *b, int n) { ist_format(b, n, "%d %b %Y %H:%M IST"); }
 
 static bool job_prices(int i, char *msg) {
     Stock *s = &U->s[i];
@@ -336,8 +342,28 @@ int net_parse_rss(const char *xml, char titles[][220], char sources[][60], char 
     return n;
 }
 
+/* Saves headlines to `path` unless there are none (the last known stay).
+ * Returns -1 kept the old ones, 0 same as before, 1 new headlines saved. */
+int net_store_headlines(const char *path, char titles[][220], char sources[][60], char dates[][40], int n) {
+    if (n <= 0) return -1;
+    static char body[12 * 340]; int bl = 0;
+    for (int j = 0; j < n && bl < (int)sizeof body - 1; j++) bl += snprintf(body + bl, sizeof body - (size_t)bl, "%s|%s|%s\n", dates[j], sources[j], titles[j]);
+    char *old = read_file(path, NULL);
+    bool same = old && !strcmp(old, body);
+    free(old);
+    if (same) return 0;
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    fputs(body, f); fclose(f);
+    return 1;
+}
+
+/* Today's headlines replace yesterday's only when there are some. If the feed
+ * is empty, blocked or down, the last known headlines stay on disk (and so does
+ * the analysis built from them), and the AI is not asked to re-read nothing. */
 static bool job_news(int i, char *msg) {
     Stock *s = &U->s[i];
+    fresh_news[i] = false;
     char q[200], url[400], out[400];
     int k = 0;
     const char *name = s->fund ? (s->mkt == MKT_IN ? "Nifty 50 Sensex market" : "S&P 500 stock market") : s->name;
@@ -346,16 +372,17 @@ static bool job_news(int i, char *msg) {
     snprintf(url, sizeof url, "https://news.google.com/rss/search?q=%s+stock+when:14d&hl=%s", q, s->mkt == MKT_IN ? "en-IN&gl=IN&ceid=IN:en" : "en-US&gl=US&ceid=US:en");
     tmp(out, sizeof out, "news.xml");
     char *xml = http_get(url, out);
-    if (!xml) { snprintf(msg, 200, "%s: news download failed", s->sym); return false; }
+    if (!xml) { snprintf(msg, 200, "%s: news download failed, kept the last known news", s->sym); return false; }
     static char T[12][220], S[12][60], D[12][40];
     int n = net_parse_rss(xml, T, S, D, 12);
     free(xml);
     char p[400]; snprintf(p, sizeof p, "%.300s/news_%s.txt", U->dir, s->sym);
-    FILE *f = fopen(p, "w");
-    if (f) { for (int j = 0; j < n; j++) fprintf(f, "%s|%s|%s\n", D[j], S[j], T[j]); fclose(f); }
+    int st = net_store_headlines(p, T, S, D, n);
+    if (st < 0) { snprintf(msg, 200, "%s: no headlines today, kept the last known news", s->sym); return false; }
+    if (st == 0) { snprintf(msg, 200, "%s: same headlines as last time", s->sym); return true; }   /* nothing new for the AI */
     snprintf(msg, 200, "%s: %d headlines", s->sym, n);
-    if (n > 0) fresh_news[i] = true;
-    return n > 0;
+    fresh_news[i] = true;
+    return true;
 }
 
 /* ---------------------------------- AI ---------------------------------- */
@@ -402,7 +429,7 @@ static void build_prompt(int i, char *out, int n) {
     char p[400], line[400]; snprintf(p, sizeof p, "%.300s/news_%s.txt", U->dir, s->sym);
     FILE *f = fopen(p, "r");
     if (f) { while (fgets(line, sizeof line, f) && k < 4500) k += snprintf(news + k, sizeof news - k, "- %s", line); fclose(f); }
-    time_t t = time(NULL); char today[40]; strftime(today, sizeof today, "%d %B %Y", localtime(&t));
+    char today[40]; ist_format(today, sizeof today, "%d %B %Y");
     snprintf(out, n,
         "You are a careful risk analyst helping first-time investors. Today is %s.\n"
         "Company: %s (%s), sector: %s, market: %s.\n"
@@ -542,7 +569,7 @@ static bool job_ai(int i, char *msg) {
     if (!who) return false;
     Analysis a;
     if (!net_parse_analysis_json(reply, &a)) { snprintf(msg, 200, "%s: AI answer was not valid JSON", s->sym); return false; }
-    time_t t = time(NULL); strftime(a.when, sizeof a.when, "%d %b %Y", localtime(&t));
+    ist_format(a.when, sizeof a.when, "%d %b %Y");
     snprintf(a.by, sizeof a.by, "%s", who == AI_LOCAL ? "On-device AI" : who == AI_GEMINI ? "Gemini" : "AI");
     /* write analysis file (news lines appended so they travel together) */
     char p[400], np[400], line[400]; snprintf(p, sizeof p, "%.300s/analysis/%s.txt", U->dir, s->sym);

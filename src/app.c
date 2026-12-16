@@ -45,7 +45,8 @@ void plan_rebuild(App *a) {
     a->bt_ready = false;
 }
 
-/* ai: 0 = no news, 1 = automatic (on start), 2 = the user asked.
+/* ai: 0 = no news, 1 = automatic (on start), 2 = the user asked,
+ *     3 = the daily IST refresh in the browser (AI only for stocks in your plan or portfolio).
  * The AI reads a stock only after its fresh headlines have arrived (see apply_results).
  * On-device AI runs on the laptop's CPU, so it is never started automatically
  * for every stock: only for your own holdings, and only when you ask. */
@@ -56,7 +57,9 @@ void refresh_all(App *a, bool prices, int ai) {
     for (int i = 0; i < a->u->n; i++) {
         if (a->u->s[i].hidden) continue;
         bool mine = false; for (int k = 0; k < a->plan->npicks; k++) mine |= a->plan->picks[k].stock == i;
-        if (cloud || (local && ai == 2 && mine)) a->want_ai[i] = 1;
+        for (Txn *t = a->port.head; t && !mine; t = t->next) mine |= !strcmp(t->sym, a->u->s[i].sym);
+        if (ai == 3) { if (cloud && mine) a->want_ai[i] = 1; }
+        else if (cloud || (local && ai == 2 && mine)) a->want_ai[i] = 1;
         net_enqueue(JOB_NEWS, i);
     }
     if (local) net_enqueue(JOB_WARM, -1);
@@ -378,6 +381,34 @@ void draw_onboard(App *a) {
     }
 }
 
+/* --------------------------- daily news (IST) ---------------------------
+ * The paper comes out once a day, Indian time: the first time Vardhan is open
+ * on a new IST date (or still open when the date changes), it re-reads the
+ * headlines. Where nothing new arrives, the last known news and the AI reading
+ * built from it are kept and keep driving the predictions. */
+static void news_day_save(App *a) {
+    char p[400]; snprintf(p, sizeof p, "%.300s/news_day.txt", a->u->dir);
+    FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%d\n", a->news_day); fclose(f); }
+}
+static void news_day_load(App *a) {
+    char p[400]; snprintf(p, sizeof p, "%.300s/news_day.txt", a->u->dir);
+    FILE *f = fopen(p, "r"); a->news_day = 0;
+    if (f) { if (fscanf(f, "%d", &a->news_day) != 1) a->news_day = 0; fclose(f); }
+}
+static void daily_news(App *a) {
+    if (GetTime() - a->news_check_t < 60 && a->news_check_t > 0) return;   /* look once a minute */
+    a->news_check_t = GetTime();
+    if (!a->ai.auto_refresh || getenv("RL_SHOT") || !a->logged_in || !a->prof.done) return;
+    int today = ist_today();
+    if (a->news_day == today || net_pending_type(JOB_NEWS)) return;
+    a->news_day = today; news_day_save(a);
+#ifdef __EMSCRIPTEN__
+    refresh_all(a, false, 3);
+#else
+    refresh_all(a, false, a->ai.provider != AI_OFFLINE ? 1 : 0);
+#endif
+}
+
 /* ----------------------------------- main ----------------------------------- */
 static void apply_results(App *a) {
     JobResult r; bool changed = false;
@@ -400,7 +431,12 @@ static void apply_results(App *a) {
             if (r.type == JOB_CHAT) chat_on_result(a, false, NULL);
             continue;
         }
-        if (r.type == JOB_NEWS && r.stock >= 0 && a->want_ai[r.stock]) { a->want_ai[r.stock] = 0; net_enqueue(JOB_AI, r.stock); }
+        if (r.type == JOB_NEWS && r.stock >= 0 && a->want_ai[r.stock]) {
+            a->want_ai[r.stock] = 0;
+            if (strstr(r.msg, "same headlines")) {               /* nothing new: the last reading still stands */
+                if (user) { a->u->s[r.stock].status &= ~1; toast(C_CYAN, "No new headlines for %s since the last reading (%s).", a->u->s[r.stock].sym, a->u->s[r.stock].ai.when[0] ? a->u->s[r.stock].ai.when : "earlier"); }
+            } else net_enqueue(JOB_AI, r.stock);
+        }
         if (r.type == JOB_PRICES) { uni_reload_prices(a->u, r.stock); a->upd_prices++; changed = true; }
         if (r.type == JOB_FX) { uni_load_cache(a->u); changed = true; }
         if (r.type == JOB_AI) {
@@ -417,7 +453,7 @@ static void apply_results(App *a) {
         if (a->upd_prices || a->upd_ai) {
             if (a->upd_ai) toast(C_GAIN, "Up to date: live prices for %d stocks, fresh AI news analysis for %d", a->upd_prices, a->upd_ai);
             else toast(C_GAIN, "Up to date: live prices for %d stocks", a->upd_prices);
-            time_t t = time(NULL); strftime(a->last_update, sizeof a->last_update, "%d %b, %I:%M %p", localtime(&t));
+            ist_format(a->last_update, sizeof a->last_update, "%d %b, %I:%M %p IST");
             a->upd_prices = a->upd_ai = 0;
         }
     }
@@ -461,6 +497,7 @@ static void frame(void) {
 #endif
     ui_begin();
     apply_results(a);
+    daily_news(a);
     if (IsMouseButtonPressed(MOUSE_BUTTON_SIDE) && a->scr != S_ONBOARD) { a->scr = (Scr)nav_pop(&a->nav, S_HOME); a->scr_t = ui_time(); }
     BeginDrawing();
     ClearBackground(C_BG);
@@ -553,12 +590,16 @@ int main(void) {
     snprintf(a->set_url, sizeof a->set_url, "%s", a->ai.base_url);
     snprintf(a->set_local, sizeof a->set_local, "%s", a->ai.local_model);
     net_start(a->u, &a->ai);
+    news_day_load(a);
 #ifdef __EMSCRIPTEN__
     /* In the browser, prices refresh by themselves; the AI reads the news when asked
      * ("Re-read the news", Settings), so one visitor can't use up the shared AI quota. */
     if (a->ai.auto_refresh) refresh_all(a, true, 0);
 #else
-    if (a->ai.auto_refresh && !getenv("RL_SHOT")) refresh_all(a, true, a->ai.provider != AI_OFFLINE ? 1 : 0);   /* quietly, in the background */
+    if (a->ai.auto_refresh && !getenv("RL_SHOT")) {
+        refresh_all(a, true, a->ai.provider != AI_OFFLINE ? 1 : 0);   /* quietly, in the background */
+        a->news_day = ist_today(); news_day_save(a);                   /* today's paper is on its way */
+    }
 #endif
 
     a->ob_age = 21; a->ob_gyears = 5; a->prof.markets = 3; a->ex = uni_find(a->u, "RELIANCE"); a->ex_out_for = -1; a->fr_stock = -1;
@@ -594,7 +635,8 @@ int main(void) {
     if (getenv("RL_VANI")) a->vani_open = true;
     if (getenv("RL_ALERTSET") && a->ex >= 0) alert_open(a, a->ex), a->al_t = -5;
     if (getenv("RL_HOMETAB")) a->home_tab = atoi(getenv("RL_HOMETAB"));
-    if (getenv("RL_INVOPEN")) { a->inv_open = true; a->inv_mode = atoi(getenv("RL_INVOPEN")); a->inv_t = -5; strcpy(a->inv_amt, "50000"); strcpy(a->inv_sym, "SBIN"); a->inv_when = 6; }
+    if (getenv("RL_INVOPEN")) { a->inv_open = true; a->inv_mode = atoi(getenv("RL_INVOPEN")); a->inv_t = -5; strcpy(a->inv_amt, "50000"); strcpy(a->inv_sym, "SBIN"); a->inv_when = 6;
+        if (getenv("RL_INVSYM")) { snprintf(a->inv_sym, sizeof a->inv_sym, "%s", getenv("RL_INVSYM")); a->inv_amt[0] = 0; a->inv_when = 0; } }
     const char *sc = getenv("RL_SCREEN");
     if (sc && a->prof.done) a->scr = (Scr)atoi(sc);
     const char *ob = getenv("RL_OB");

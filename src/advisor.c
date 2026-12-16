@@ -159,3 +159,83 @@ void advisor_friend_check(Universe *u, const Profile *pr, int i, long long amoun
     while (v->nalt < 3 && heap_pop(&h, &it)) v->alternatives[v->nalt++] = it.id;
     #undef R
 }
+
+/* --------------------------------- selling --------------------------------- *
+ * The same readings that decide what to buy decide when to sell: the AI's news
+ * analysis (sentiment, red-flag factors, chance of a sudden drop, extra swings),
+ * the stock's fit for you, whether your plan still holds it, how much of your
+ * money sits in it, and how close your goals are. Each signal adds points;
+ * the total decides Hold, Sell some, or Sell all, with the reasons in words. */
+void advisor_sell_check(Universe *u, const Profile *pr, const Plan *plan, const Holding *h, double port_value, SellAdvice *o) {
+    memset(o, 0, sizeof *o);
+    #define R(...) do { if (o->nreasons < 5) snprintf(o->reasons[o->nreasons++], 220, __VA_ARGS__); } while (0)
+    if (h->value <= 0) { snprintf(o->headline, sizeof o->headline, "Nothing left to sell"); return; }
+    if (!strcmp(h->sym, "DEPOSIT")) {
+        snprintf(o->headline, sizeof o->headline, "Hold: this is your safe money");
+        R("A deposit doesn't fall with the market. Take it out only when a goal needs the cash.");
+        snprintf(o->basis, sizeof o->basis, "Deposits grow about 7%% a year");
+        return;
+    }
+    int i = uni_find(u, h->sym);
+    if (i < 0) { snprintf(o->headline, sizeof o->headline, "Hold: no data for %s", h->sym); return; }
+    const Stock *s = &u->s[i];
+    const Analysis *ai = &s->ai;
+    float fit = advisor_fit(u, pr, i, NULL, 0);
+    float sent = ai->valid ? ai->sentiment : 0;
+    float shock = ai->valid ? ai->event_prob * -ai->event_size : 0;          /* expected hit from a sudden drop */
+    float exp = s->mu + (ai->valid ? ai->drift_tilt - shock : 0);           /* news-adjusted yearly return */
+    float rf = s->mkt == MKT_IN ? 0.065f : 0.045f;
+    int worst = 0, wk = -1;
+    for (int k = 0; k < ai->nf; k++) if (ai->f[k].impact < worst) { worst = ai->f[k].impact; wk = k; }
+    float pw = 0; for (int k = 0; k < plan->npicks; k++) if (plan->picks[k].stock == i) pw = plan->picks[k].weight;
+    float cw = port_value > 0 ? (float)(h->value / port_value) : 0;
+    double gain = h->invested > 0 ? h->value / h->invested - 1 : 0;
+    int years = nearest_goal_years(pr);
+    int pts = 0;
+
+    if (ai->valid) {
+        if (sent <= -0.5f)       { pts += 3; R("The AI's reading of the news is clearly negative (mood %+.1f on a -1 to +1 scale).", sent); }
+        else if (sent <= -0.25f) { pts += 2; R("The AI's reading of the news leans negative (mood %+.1f).", sent); }
+        else if (sent >= 0.3f)   pts -= 1;
+        if (wk >= 0 && worst <= -2) { pts += worst <= -3 ? 2 : 1; R("News red flag (%s): %s", ai->f[wk].category, ai->f[wk].text); }
+        if (shock >= 0.06f)      { pts += 2; R("The news puts the chance of a sudden %.0f%% drop within a year at %.0f%%.", -ai->event_size * 100, ai->event_prob * 100); }
+        else if (shock >= 0.03f) pts += 1;
+        if (ai->vol_mult >= 1.4f) { pts += 1; R("The news makes it about %.1fx jumpier than usual.", ai->vol_mult); }
+    }
+    if (exp < 0)        { pts += 2; R("After the news, its expected return is negative (about %.0f%% a year).", exp * 100); }
+    else if (exp < rf)  { pts += 1; R("After the news, it's expected to earn about %.0f%% a year, less than a safe deposit.", exp * 100); }
+    if (fit < 30)       { pts += 2; R("Its fit for you has dropped to %.0f out of 100.", fit); }
+    else if (fit < 45)  pts += 1;
+    if (pw == 0 && plan->ready) { pts += 1; R("Your current plan no longer includes it."); }
+    if (years <= 1 && s->vol > 0.25f) { pts += 1; R("Your nearest goal is %d year away and this stock swings about %.0f%% a year. Money you need soon is safer in a deposit.", years, s->vol * 100); }
+    if (gain > 0.35 && sent < 0) { pts += 1; R("You're up %.0f%% on it, and the news is turning. Selling some locks in part of that gain.", gain * 100); }
+    if (s->fund) pts -= 2;                                                   /* an index fund is already spread out */
+
+    /* too much of your money in one place: sell down to the plan's share */
+    float cap = pw > 0.10f ? pw : 0.10f;
+    double excess = cw > cap + 0.10f && cw > 0.15f && !s->fund ? (cw - cap) * port_value : 0;
+    if (excess > 0) R("It's %.0f%% of your portfolio. Your plan has %.0f%% in it; one company shouldn't carry that much.", cw * 100, pw * 100);
+
+    o->score = pts;
+    if (pts >= 6) { o->action = SELL_ALL; o->amount = h->value; }
+    else if (pts >= 3 || excess > 0) {
+        o->action = SELL_SOME;
+        double half = h->value * 0.5;
+        o->amount = pts >= 3 ? (excess > half ? excess : half) : excess;
+        if (o->amount > h->value) o->amount = h->value;
+        o->amount = floor(o->amount / 100) * 100; if (o->amount < 100) o->amount = h->value;
+    }
+    if (o->action == SELL_ALL) snprintf(o->headline, sizeof o->headline, "Sell %s: the readings have turned against it", s->sym);
+    else if (o->action == SELL_SOME) snprintf(o->headline, sizeof o->headline, pts >= 3 ? "Sell some %s: risk has gone up" : "Sell some %s: too much in one company", s->sym);
+    else {
+        if (o->nreasons) snprintf(o->headline, sizeof o->headline, "Hold %s, but keep an eye on it", s->sym);
+        else snprintf(o->headline, sizeof o->headline, "Hold %s: nothing calls for selling", s->sym);
+        if (!o->nreasons) {
+            if (ai->valid && sent > 0.1f) R("The AI's reading of the news is positive (mood %+.1f).", sent);
+            R("Its fit for you is %.0f out of 100, and it's expected to earn about %.0f%% a year after the news.", fit, exp * 100);
+        }
+    }
+    if (ai->valid) snprintf(o->basis, sizeof o->basis, "Based on news read by %s on %s", ai->by, ai->when);
+    else snprintf(o->basis, sizeof o->basis, "No news reading yet: based on price history only");
+    #undef R
+}

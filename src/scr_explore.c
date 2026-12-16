@@ -114,7 +114,13 @@ void draw_explore(App *a, Rectangle r) {
     float fx = H.x + H.width - 150;
     {   int na = 0; for (int i = 0; i < a->alerts.n; i++) na += !strcmp(a->alerts.a[i].sym, s->sym);
         char al[32]; snprintf(al, sizeof al, na ? "Alerts (%d)" : "Alert me", na);
-        if (button((Rectangle){ fx - 130, H.y + 16, 120, 34 }, al, B_SECONDARY)) alert_open(a, a->ex); }
+        if (button((Rectangle){ fx - 130, H.y + 16, 120, 34 }, al, B_SECONDARY)) alert_open(a, a->ex);
+        /* you own it: Vardhan's sell reading, one click from selling */
+        SellAdvice sa;
+        if (sell_advice_for(a, s->sym, &sa)) {
+            const char *sl = sa.action == SELL_ALL ? "Sell (advised)" : sa.action == SELL_SOME ? "Sell some" : "Sell";
+            if (button((Rectangle){ fx - 130, H.y + 58, 120, 34 }, sl, sa.action == SELL_HOLD ? B_SECONDARY : B_PRIMARY)) sell_open(a, s->sym);
+        } }
     ring(fx + 50, H.y + 58, 38, 8, fit / 100.0f, fit >= 62 ? C_GAIN : fit >= 42 ? C_WARN : C_LOSS, C_CARD2);
     char fs[8]; snprintf(fs, sizeof fs, "%.0f", fit); text_c(F.s20, fs, fx + 50, H.y + 46, C_TEXT);
     text_c(F.r12, "fit for you", fx + 50, H.y + 100, C_DIM);

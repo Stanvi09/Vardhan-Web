@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -86,6 +87,18 @@ static void test_parsers(void) {
     int k = net_parse_rss(rss, T, S, D, 4);
     CHECK(k == 2 && !strcmp(T[0], "Nvidia beats estimates & raises outlook") && !strcmp(S[0], "Reuters") && !strcmp(D[0], "18 Nov"), "News RSS: title, source, date; '&amp;' decoded; ' - Source' removed");
     CHECK(!strcmp(T[1], "Huang out as CEO"), "News RSS: CDATA titles are read");
+
+    remove("test_tmp/news_TEST.txt");
+    CHECK(net_store_headlines("test_tmp/news_TEST.txt", T, S, D, k) == 1, "News: new headlines are saved");
+    CHECK(net_store_headlines("test_tmp/news_TEST.txt", T, S, D, k) == 0, "News: the same headlines again are not 'new' (the AI isn't asked twice)");
+    char T0[1][220], S0[1][60], D0[1][40];
+    CHECK(net_store_headlines("test_tmp/news_TEST.txt", T0, S0, D0, 0) == -1, "News: an empty feed keeps the last known headlines");
+    { FILE *f = fopen("test_tmp/news_TEST.txt", "r"); char ln[300] = ""; if (f) { if (!fgets(ln, sizeof ln, f)) ln[0] = 0; fclose(f); }
+      CHECK(strstr(ln, "Nvidia beats estimates") != NULL, "News: ...and they are still on disk for the next prediction"); }
+    { time_t t = time(NULL) + IST_OFFSET; struct tm *g = gmtime(&t);
+      int want = (g->tm_year + 1900) * 10000 + (g->tm_mon + 1) * 100 + g->tm_mday;
+      char d[32]; strftime(d, sizeof d, "%d %b %Y", g);
+      CHECK(ist_today() == want && ist_is_today(d) && !ist_is_today("01 Jan 2001"), "News day is the date in India (IST, UTC+5:30)"); }
 
     Analysis a;
     const char *ai = "```json\n{\"summary\":\"CEO left.\",\"sentiment\":-2,\"vol_mult\":5,\"drift_tilt\":-0.5,\"event_prob\":0.9,\"event_size\":-0.9,"
@@ -189,6 +202,61 @@ static void test_engine(void) {
       double i2, v2; port_totals(&u, &back, &i2, &v2);
       CHECK(back.n == 3 && fabs(v2 - val) < 1, "Portfolio survives a restart");
       port_free(&pf); port_free(&back); }
+
+    SECTION("Selling");
+    { static Portfolio pf; memset(&pf, 0, sizeof pf);
+      int ri = uni_find(&u, "RELIANCE"); const Stock *rs = &u.s[ri];
+      int d0 = port_months_ago(&u, 12), d1 = port_months_ago(&u, 6), td = port_today(&u);
+      port_add(&pf, &u, d0, "RELIANCE", 20000);
+      double held1 = port_held_value(&u, &pf, "RELIANCE", d1);
+      CHECK(port_sell(&pf, &u, d1, "RELIANCE", held1 * 2) == NULL && pf.n == 1, "You can't sell more than you held that day");
+      CHECK(port_sell(&pf, &u, port_months_ago(&u, 13), "RELIANCE", 100) == NULL, "You can't sell before you bought");
+      CHECK(port_sell(&pf, &u, d1, "TCS", 100) == NULL, "You can't sell a stock you don't own");
+      Txn *s1 = port_sell(&pf, &u, d1, "RELIANCE", held1 / 2);
+      CHECK(s1 && s1->kind == TXN_SELL && pf.n == 2, "Selling half records a sale");
+      double inv, val; port_totals(&u, &pf, &inv, &val);
+      CHECK(fabs(inv - 10000) < 1, "Half the cost leaves with half the shares (average cost)");
+      double want = 20000.0 / port_price(&u, "RELIANCE", d0) * 0.5 * rs->close[rs->n - 1];
+      CHECK(fabs(val - want) < 1, "What's left is worth half the shares at today's price");
+      double real = port_realised(&u, &pf), expect = held1 / 2 - 10000;
+      CHECK(fabs(real - expect) < 1, "Profit or loss on the sold half is booked as realised");
+      bool ok; double x = port_xirr(&u, &pf, &ok);
+      double f = val; for (Txn *t = pf.head; t; t = t->next) f += (t->kind == TXN_SELL ? t->amount : -t->amount) * pow(1 + x, port_days(t->date, td) / 365.0);
+      CHECK(ok && fabs(f) < 1, "XIRR counts money taken out by a sale");
+      CHECK(!port_remove_checked(&u, &pf, pf.head->next) && pf.n == 2, "Deleting a purchase that a later sale depends on is refused");
+      Txn *s2 = port_sell(&pf, &u, td, "RELIANCE", port_held_value(&u, &pf, "RELIANCE", td) * 0.999);
+      Holding hs[8]; int nh = port_holdings(&u, &pf, hs, 8);
+      CHECK(s2 && nh == 0, "Selling (almost) everything closes the holding with nothing left over");
+      port_save(&pf, "test_tmp", "txn_sell.txt"); static Portfolio back; memset(&back, 0, sizeof back); port_load(&back, "test_tmp", "txn_sell.txt");
+      CHECK(back.n == 3 && fabs(port_realised(&u, &back) - port_realised(&u, &pf)) < 1 && port_holdings(&u, &back, hs, 8) == 0, "Sales survive a restart");
+      FILE *old = fopen("test_tmp/txn_old.txt", "w"); fprintf(old, "%d|DEPOSIT|10000.00|1.0000\n", port_months_ago(&u, 12)); fclose(old);
+      port_load(&back, "test_tmp", "txn_old.txt"); port_totals(&u, &back, &inv, &val);
+      CHECK(back.n == 1 && back.head->kind == TXN_BUY && val > 10600 && val < 10800, "Older saved files (no buy/sell mark) still load as purchases");
+      port_free(&pf); port_free(&back); }
+
+    SECTION("Sell advice");
+    { static Plan pl; static Profile pr; memset(&pr, 0, sizeof pr);
+      pr.age = 25; pr.lump = 100000; pr.markets = 3; pr.ngoals = 1; pr.goals[0].years = 6; pr.goals[0].target = 300000; pr.quiz[0] = pr.quiz[1] = 1;
+      profile_compute_risk(&pr); advisor_build_plan(&u, &pr, &pl);
+      int ri = uni_find(&u, "RELIANCE"); Stock *s = &u.s[ri]; Analysis keep = s->ai;
+      Holding h = { 0 }; snprintf(h.sym, sizeof h.sym, "RELIANCE"); h.invested = 10000; h.value = 11000; h.units = 1;
+      SellAdvice sa;
+      memset(&s->ai, 0, sizeof s->ai); s->ai.valid = true; s->ai.vol_mult = 1; s->ai.sentiment = 0.6f; s->ai.drift_tilt = 0.05f;
+      snprintf(s->ai.by, sizeof s->ai.by, "Test"); snprintf(s->ai.when, sizeof s->ai.when, "16 Dec 2026");
+      advisor_sell_check(&u, &pr, &pl, &h, 100000, &sa);
+      CHECK(sa.action == SELL_HOLD && sa.nreasons > 0, "Good news on a small holding: hold, with reasons");
+      s->ai.sentiment = -0.8f; s->ai.drift_tilt = -0.20f; s->ai.event_prob = 0.30f; s->ai.event_size = -0.40f; s->ai.vol_mult = 1.8f;
+      s->ai.nf = 1; snprintf(s->ai.f[0].category, 20, "Governance"); s->ai.f[0].impact = -3; snprintf(s->ai.f[0].text, 200, "Probe into accounts");
+      advisor_sell_check(&u, &pr, &pl, &h, 100000, &sa);
+      CHECK(sa.action == SELL_ALL && fabs(sa.amount - h.value) < 1 && strstr(sa.basis, "16 Dec 2026"), "Very bad news: sell all, and say which reading it's based on");
+      s->ai = keep; s->ai.sentiment = 0.2f; s->ai.nf = 0; s->ai.event_prob = 0; s->ai.vol_mult = 1; s->ai.drift_tilt = 0.02f;
+      h.value = 60000;
+      advisor_sell_check(&u, &pr, &pl, &h, 100000, &sa);
+      CHECK(sa.action >= SELL_SOME && sa.amount > 0 && sa.amount <= h.value, "60% of the money in one company: sell some");
+      Holding dep = { 0 }; snprintf(dep.sym, sizeof dep.sym, "DEPOSIT"); dep.value = dep.invested = 5000;
+      advisor_sell_check(&u, &pr, &pl, &dep, 100000, &sa);
+      CHECK(sa.action == SELL_HOLD, "A safe deposit is never flagged for selling");
+      s->ai = keep; }
 
     SECTION("Alerts");
     { static AlertBook ab; memset(&ab, 0, sizeof ab);

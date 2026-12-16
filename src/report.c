@@ -192,8 +192,9 @@ static void page_portfolio(App *a) {
     for (Txn *tx = a->port.head; tx && ry < PAGE_H - 200; tx = tx->next, shown++) {
         snprintf(v, sizeof v, "%d-%02d-%02d", tx->date / 10000, tx->date / 100 % 100, tx->date % 100);
         text(F.r13, v, R, ry, C_DIM);
-        text(F.s14, !strcmp(tx->sym, "DEPOSIT") ? "Safe deposit" : tx->sym, R + 110, ry, C_TEXT);
-        text_r(F.r14, inr(tx->amount), R + cw, ry, C_TEXT);
+        snprintf(v, sizeof v, "%s %s", tx->kind == TXN_SELL ? "Sold" : "Bought", !strcmp(tx->sym, "DEPOSIT") ? "Safe deposit" : tx->sym);
+        text(F.s14, v, R + 110, ry, C_TEXT);
+        text_r(F.r14, tx->kind == TXN_SELL ? inr_signed(tx->amount) : inr(tx->amount), R + cw, ry, tx->kind == TXN_SELL ? C_CYAN : C_TEXT);
         ry += 24;
     }
     if (a->port.n > shown) { snprintf(v, sizeof v, "...and %d more", a->port.n - shown); text(F.r13, v, R, ry, C_FAINT); ry += 24; }

@@ -41,6 +41,105 @@ static void open_drawer(App *a, int mode) {
     else { a->inv_amt[0] = 0; a->inv_sym[0] = 0; }
 }
 
+/* Opens the sell drawer on Home, with a holding already chosen (or none). */
+void sell_open(App *a, const char *sym) {
+    go(a, S_HOME);
+    open_drawer(a, 2);
+    if (sym) snprintf(a->inv_sym, sizeof a->inv_sym, "%s", sym);
+}
+
+/* Vardhan's reading for one holding (sell all / sell some / hold). */
+bool sell_advice_for(App *a, const char *sym, SellAdvice *out) {
+    Holding hs[24]; int nh = port_holdings(a->u, &a->port, hs, 24);
+    double tot = 0; for (int k = 0; k < nh; k++) tot += hs[k].value;
+    for (int k = 0; k < nh; k++) if (!strcmp(hs[k].sym, sym)) { advisor_sell_check(a->u, &a->prof, a->plan, &hs[k], tot, out); return true; }
+    memset(out, 0, sizeof *out); return false;
+}
+static Color advice_color(int action) { return action == SELL_ALL ? C_LOSS : action == SELL_SOME ? C_WARN : C_GAIN; }
+static const char *advice_word(int action) { return action == SELL_ALL ? "Sell" : action == SELL_SOME ? "Sell some" : "Hold"; }
+
+/* ------------------------------ sell ------------------------------ */
+static void sell_drawer(App *a, Rectangle D, float t) {
+    float x = D.x + 30, w = D.width - 60, y = 48;
+    text(F.s24, "Sell an investment", x, y, C_TEXT);
+    if (button((Rectangle){ D.x + D.width - 66, y - 2, 36, 32 }, "x", B_GHOST)) a->inv_open = false;
+    y += 40;
+    text_wrap(F.r14, "Record money you took out. Vardhan reads the latest news analysis for each holding and says whether it would sell.", x, y, w, C_DIM, 20);
+    y += 60;
+    Holding hs[24]; int nh = port_holdings(a->u, &a->port, hs, 24);
+    double tot = 0; for (int k = 0; k < nh; k++) tot += hs[k].value;
+    if (!nh) { text_wrap(F.r14, "You don't hold anything yet, so there's nothing to sell.", x, y, w, C_FAINT, 20); return; }
+    text(F.m14, "What are you selling?", x, y, C_DIM); y += 26;
+    float cx = x, cy = y; int sel = -1;
+    for (int k = 0; k < nh; k++) {
+        SellAdvice sa; advisor_sell_check(a->u, &a->prof, a->plan, &hs[k], tot, &sa);
+        const char *lab = !strcmp(hs[k].sym, "DEPOSIT") ? "Deposit" : hs[k].sym;
+        float cw = text_w(F.m14, lab) + 40;
+        if (cx + cw > x + w) { cx = x; cy += 42; }
+        if (chip((Rectangle){ cx, cy, cw, 34 }, lab, !strcmp(a->inv_sym, hs[k].sym))) { snprintf(a->inv_sym, sizeof a->inv_sym, "%s", hs[k].sym); a->inv_amt[0] = 0; }
+        DrawCircle((int)(cx + cw - 13), (int)(cy + 17), 4, advice_color(sa.action));   /* the reading at a glance */
+        if (!strcmp(a->inv_sym, hs[k].sym)) sel = k;
+        cx += cw + 8;
+    }
+    y = cy + 48;
+    if (sel < 0) { text(F.r13, "Pick a holding. The dot shows Vardhan's reading: red sell, amber sell some, green hold.", x, y, C_FAINT); return; }
+    Holding *h = &hs[sel];
+
+    /* Vardhan's reading */
+    SellAdvice sa; advisor_sell_check(a->u, &a->prof, a->plan, h, tot, &sa);
+    Color ac = advice_color(sa.action);
+    float boxh = fminf(220, D.height - 100 - 26 - 70 - 26 - 92 - y - 12);
+    Rectangle B = { x, y, w, boxh };
+    rrect(B, 12, fade(ac, 0.10f)); rline(B, 12, fade(ac, 0.45f));
+    pill(B.x + 14, B.y + 12, advice_word(sa.action), ac);
+    ui_scissor(B.x + 14, B.y + 40, B.width - 28, B.height - 48);
+    float by = B.y + 42;
+    by += text_wrap(F.s14, sa.headline, B.x + 14, by, B.width - 28, C_TEXT, 19) + 6;
+    for (int k = 0; k < sa.nreasons && by < B.y + B.height - 40; k++)
+        by += text_wrap(F.r13, sa.reasons[k], B.x + 26, by, B.width - 42, C_DIM, 17) + 4;
+    EndScissorMode();
+    text(F.r12, sa.basis, B.x + 14, B.y + B.height - 22, C_FAINT);
+    if (sa.action != SELL_HOLD) {
+        char ub[64]; snprintf(ub, sizeof ub, "Use %s", inr(sa.amount));
+        float bw = text_w(F.s14, ub) + 30;
+        if (button((Rectangle){ B.x + B.width - bw - 10, B.y + 8, bw, 28 }, ub, B_SECONDARY)) snprintf(a->inv_amt, sizeof a->inv_amt, "%.0f", floor(sa.amount));
+    }
+    y += boxh + 14;
+
+    char l[120]; snprintf(l, sizeof l, "You hold %s  (cost %s)", inr(h->value), inr(h->invested));
+    text(F.m14, "How much?", x, y, C_DIM); text_r(F.r13, l, x + w, y + 1, C_FAINT); y += 26;
+    input((Rectangle){ x, y, w - 112, 50 }, a->inv_amt, sizeof a->inv_amt, "e.g. 10000", I_MONEY);
+    if (button((Rectangle){ x + w - 102, y + 4, 102, 42 }, "Sell all", B_SECONDARY)) snprintf(a->inv_amt, sizeof a->inv_amt, "%.0f", floor(h->value));
+    y += 66;
+    text(F.m14, "When?", x, y, C_DIM); y += 26;
+    const char *wl[] = { "Today", "1 month ago", "3 months ago", "6 months ago" }; int wm[] = { 0, 1, 3, 6 };
+    cx = x;
+    for (int k = 0; k < 4; k++) {
+        float cw = text_w(F.m14, wl[k]) + 26;
+        if (cx + cw > x + w) { cx = x; y += 42; }
+        if (chip((Rectangle){ cx, y, cw, 34 }, wl[k], a->inv_when == wm[k])) a->inv_when = wm[k];
+        cx += cw + 8;
+    }
+    long long amt = atoll(a->inv_amt);
+    bool ok = amt > 0 && amt <= h->value * 1.005 + 1;
+    if (amt > h->value * 1.005 + 1) text(F.r13, "That's more than you hold.", x, D.height - 126, C_LOSS);
+    char lab[96]; snprintf(lab, sizeof lab, "Sell %s", amt > 0 ? inr((double)amt) : "");
+    if (button((Rectangle){ x, D.height - 100, w, 52 }, lab, ok ? (sa.action == SELL_HOLD ? B_SECONDARY : B_PRIMARY) : B_SECONDARY) && ok) {
+        int date = a->inv_when ? port_months_ago(a->u, a->inv_when) : port_today(a->u);
+        double before = port_realised(a->u, &a->port);
+        char sym[16]; snprintf(sym, sizeof sym, "%s", h->sym);
+        if (!port_sell(&a->port, a->u, date, sym, (double)amt)) toast(C_WARN, "You didn't hold that much %s on that day", !strcmp(sym, "DEPOSIT") ? "in the deposit" : sym);
+        else {
+            port_store(a);
+            double booked = port_realised(a->u, &a->port) - before;
+            a->inv_open = false; a->scr_t = ui_time();
+            toast(booked >= 0 ? C_GAIN : C_WARN, "Sold %s of %s. %s %s", inr((double)amt), !strcmp(sym, "DEPOSIT") ? "the deposit" : sym, booked >= 0 ? "Profit booked:" : "Loss booked:", inr(fabs(booked)));
+            ui_sound(1);
+        }
+    }
+    (void)t;
+}
+
 /* ------------------------------ add investment ------------------------------ */
 static void drawer(App *a) {
     Rectangle D = { ui_w() - 470.0f, 0, 470, ui_h() };
@@ -49,9 +148,16 @@ static void drawer(App *a) {
     D.x += (1 - sl) * D.width;
     rrect(D, 0, C_CARD); DrawLine((int)D.x, 0, (int)D.x, (int)D.height, C_BORDER);
     ui_modal(true, D);
+    if (a->inv_mode == 2) {
+        sell_drawer(a, D, t);
+        ui_modal(false, D);
+        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && GetMousePosition().x < D.x && t > 0.3f) a->inv_open = false;
+        return;
+    }
     float x = D.x + 30, w = D.width - 60, y = 48;
     bool plan = a->inv_mode == 1;
     text(F.s24, plan ? "Invest my plan" : "Add an investment", x, y, C_TEXT);
+    if (!plan && a->port.n && button((Rectangle){ D.x + D.width - 160, y - 2, 86, 32 }, "Sell", B_SECONDARY)) { open_drawer(a, 2); return; }
     if (button((Rectangle){ D.x + D.width - 66, y - 2, 36, 32 }, "x", B_GHOST)) a->inv_open = false;
     y += 40;
     text_wrap(F.r14, plan ? "Splits the amount across your plan's holdings, in the plan's proportions."
@@ -129,10 +235,12 @@ void draw_home(App *a, Rectangle r) {
     text_c(F.s20, ini, r.x + 26, r.y + 13, C_TEXT);
     char l[200]; snprintf(l, sizeof l, "%s, %s", gr, pr->name);
     text(F.b28, l, r.x + 68, r.y - 2, C_TEXT);
-    if (a->alert_heap.n) draw_alert_banner(a, (Rectangle){ r.x + 68, r.y + 34, r.width - 68 - 410, 36 });
+    if (a->alert_heap.n) draw_alert_banner(a, (Rectangle){ r.x + 68, r.y + 34, r.width - 68 - (a->port.n ? 520 : 410), 36 });
     else text(F.r16, "Here's how your money is doing", r.x + 68, r.y + 36, C_DIM);
     if (button((Rectangle){ r.x + r.width - 200, r.y + 4, 200, 46 }, "+  Add investment", B_PRIMARY)) open_drawer(a, 0);
-    if (button((Rectangle){ r.x + r.width - 390, r.y + 4, 180, 46 }, a->report_req ? "Making PDF..." : "Download report", B_SECONDARY) && !a->report_req) { a->report_req = 2; toast(C_CYAN, "Making your PDF report..."); }
+    if (a->port.n && button((Rectangle){ r.x + r.width - 310, r.y + 4, 100, 46 }, "Sell", B_SECONDARY)) open_drawer(a, 2);
+    float rb = a->port.n ? 500 : 390;
+    if (button((Rectangle){ r.x + r.width - rb, r.y + 4, 180, 46 }, a->report_req ? "Making PDF..." : "Download report", B_SECONDARY) && !a->report_req) { a->report_req = 2; toast(C_CYAN, "Making your PDF report..."); }
 
     double inv, val; port_totals(a->u, &a->port, &inv, &val);
     bool ox; double xirr = port_xirr(a->u, &a->port, &ox);
@@ -146,7 +254,11 @@ void draw_home(App *a, Rectangle r) {
     glow(H.x + H.width * 0.85f, H.y + 20, 200, WHITE, 0.10f);
     float hx = H.x + 30, hy = H.y + 26;
     text(F.m14, "Portfolio value", hx, hy, fade(WHITE, 0.75f));
-    if (a->port.n) { snprintf(l, sizeof l, "%d investment%s", a->port.n, a->port.n == 1 ? "" : "s"); text_r(F.m14, l, H.x + H.width - 30, hy, fade(WHITE, 0.7f)); }
+    double booked = port_realised(a->u, &a->port);
+    if (a->port.n) {
+        if (fabs(booked) >= 1) snprintf(l, sizeof l, "%d transaction%s  \xc2\xb7  %s %s booked from sales", a->port.n, a->port.n == 1 ? "" : "s", booked >= 0 ? "profit" : "loss", inr(fabs(booked)));
+        else snprintf(l, sizeof l, "%d investment%s", a->port.n, a->port.n == 1 ? "" : "s");
+        text_r(F.m14, l, H.x + H.width - 30, hy, fade(WHITE, 0.7f)); }
     hy += 24;
     text(THEME == THEME_PAPER ? F.d56 : F.b48, inr(val * an), hx, hy - (THEME == THEME_PAPER ? 6 : 0), WHITE);
     hy += 64;
@@ -252,14 +364,21 @@ void draw_home(App *a, Rectangle r) {
         ry += 18;
         for (int k = 0; k < nh && ry + 44 < T.y + T.height; k++) {
             Holding *h = &hs[k];
+            Rectangle row = { rx - 8, ry - 2, rw + 16, 46 };
+            bool hv = hover(row);
+            if (hv) rrect(row, 10, C_CARD2);
             DrawCircle((int)rx + 18, (int)ry + 20, 18, fade(!strcmp(h->sym, "DEPOSIT") ? C_FAINT : pick_color(k), 0.25f));
             char in2[3] = { h->sym[0], h->sym[1], 0 }; text_c(F.s13, in2, rx + 18, ry + 12, C_TEXT);
-            text(F.s14, !strcmp(h->sym, "DEPOSIT") ? "Deposit" : h->sym, rx + 48, ry + 4, C_TEXT);
+            const char *nm = !strcmp(h->sym, "DEPOSIT") ? "Deposit" : h->sym;
+            text(F.s14, nm, rx + 48, ry + 4, C_TEXT);
+            SellAdvice sa; advisor_sell_check(a->u, &a->prof, a->plan, h, val, &sa);
+            if (sa.action != SELL_HOLD) pill(rx + 56 + text_w(F.s14, nm), ry + 2, advice_word(sa.action), advice_color(sa.action));
             text(F.r12, stock_name(a, h->sym), rx + 48, ry + 23, C_DIM);
             text(F.n14, inr(h->invested), rx + rw * 0.50f, ry + 11, C_DIM);
             text(F.n14, inr(h->value), rx + rw * 0.70f, ry + 11, C_TEXT);
             double rp = h->invested > 0 ? h->value / h->invested - 1 : 0;
-            snprintf(l, sizeof l, "%+.1f%%", rp * 100); text_r(F.s14, l, rx + rw, ry + 11, rp >= 0 ? C_GAIN : C_LOSS);
+            if (hv) { if (button((Rectangle){ rx + rw - 64, ry + 6, 64, 30 }, "Sell", sa.action == SELL_HOLD ? B_SECONDARY : B_PRIMARY)) { open_drawer(a, 2); snprintf(a->inv_sym, sizeof a->inv_sym, "%s", h->sym); } }
+            else { snprintf(l, sizeof l, "%+.1f%%", rp * 100); text_r(F.s14, l, rx + rw, ry + 11, rp >= 0 ? C_GAIN : C_LOSS); }
             ry += 48;
         }
     } else {
@@ -267,16 +386,22 @@ void draw_home(App *a, Rectangle r) {
             Rectangle row = { rx - 8, ry - 2, rw + 16, 46 };
             bool h = hover(row);
             if (h) rrect(row, 10, C_CARD2);
-            DrawCircle((int)rx + 18, (int)ry + 20, 18, fade(C_GAIN, 0.2f));
-            DrawTriangle((Vector2){ rx + 18, ry + 11 }, (Vector2){ rx + 11, ry + 22 }, (Vector2){ rx + 25, ry + 22 }, C_GAIN);
-            DrawRectangle((int)rx + 15, (int)ry + 21, 6, 8, C_GAIN);
-            snprintf(l, sizeof l, "Bought %s", !strcmp(tx->sym, "DEPOSIT") ? "Deposit" : tx->sym);
+            bool sold = tx->kind == TXN_SELL;
+            Color ic = sold ? C_CYAN : C_GAIN;
+            DrawCircle((int)rx + 18, (int)ry + 20, 18, fade(ic, 0.2f));
+            if (sold) { DrawTriangle((Vector2){ rx + 11, ry + 18 }, (Vector2){ rx + 18, ry + 29 }, (Vector2){ rx + 25, ry + 18 }, ic); DrawRectangle((int)rx + 15, (int)ry + 10, 6, 8, ic); }
+            else { DrawTriangle((Vector2){ rx + 18, ry + 11 }, (Vector2){ rx + 11, ry + 22 }, (Vector2){ rx + 25, ry + 22 }, ic); DrawRectangle((int)rx + 15, (int)ry + 21, 6, 8, ic); }
+            snprintf(l, sizeof l, "%s %s", sold ? "Sold" : "Bought", !strcmp(tx->sym, "DEPOSIT") ? "Deposit" : tx->sym);
             text(F.s14, l, rx + 48, ry + 4, C_TEXT);
             text(F.r12, nice_date(tx->date), rx + 48, ry + 23, C_DIM);
             double v = txn_value(a->u, tx, port_today(a->u));
-            text_r(F.n14, inr(tx->amount), rx + rw - (h ? 40 : 0), ry + 4, C_TEXT);
-            snprintf(l, sizeof l, "now %s", inr(v)); text_r(F.r12, l, rx + rw - (h ? 40 : 0), ry + 24, v >= tx->amount ? C_GAIN : C_LOSS);
-            if (h && button((Rectangle){ rx + rw - 30, ry + 8, 30, 28 }, "x", B_GHOST)) { port_remove(&a->port, tx); port_store(a); break; }
+            text_r(F.n14, sold ? inr_signed(tx->amount) : inr(tx->amount), rx + rw - (h ? 40 : 0), ry + 4, sold ? C_CYAN : C_TEXT);
+            if (sold) text_r(F.r12, "received", rx + rw - (h ? 40 : 0), ry + 24, C_DIM);
+            else { snprintf(l, sizeof l, "now %s", inr(v)); text_r(F.r12, l, rx + rw - (h ? 40 : 0), ry + 24, v >= tx->amount ? C_GAIN : C_LOSS); }
+            if (h && button((Rectangle){ rx + rw - 30, ry + 8, 30, 28 }, "x", B_GHOST)) {
+                if (port_remove_checked(a->u, &a->port, tx)) port_store(a);
+                else toast(C_WARN, "A later sale of %s needs this purchase. Remove the sale first.", tx->sym);
+                break; }
             ry += 50;
         }
     }

@@ -30,7 +30,7 @@ Vardhan (Sanskrit for *growth*) answers three questions in plain rupees:
 
 | Screen | What it does |
 |---|---|
-| **Home** | Portfolio value, how much you invested, profit or loss, XIRR, value-over-time chart, allocation, holdings and transactions |
+| **Home** | Portfolio value, how much you invested, profit or loss, XIRR, value-over-time chart, allocation, holdings and transactions. **Buy and sell**: each holding carries Vardhan's reading (*Sell*, *Sell some* or *Hold*) with the reasons and a suggested amount |
 | **My Plan** | Every stock gets a 0 to 100 fit score; 3,000 simulated years drawn as a fan chart; goal odds like *72% chance of ₹6L in 3 years* |
 | **Ask Vani** | The AI money guide. Instant answers from the engine first, then an explanation grounded in your plan and the news. Also a chat bubble on every page |
 | **Explore stocks** | 23 real Indian and US stocks: price history, the AI's reading of the news, a *what if I invest* simulator, price and news alerts |
@@ -82,6 +82,8 @@ flowchart LR
 - **The AI key never reaches a browser.** The web app asks Vardhan's server, which adds the Gemini key, refuses any host not on its list, caches prices and news for 30 minutes and identical AI questions for 6 hours, and limits fresh AI answers per visitor. So many visitors can share one free quota.
 - **On-device AI on the desktop.** Ollama runs a 3B model locally, so financial data never leaves the laptop, there is no key and no usage limit. If it's closed, the last fact-checked analysis is shown with its date.
 - **Show the miss, don't hide it.** *Proof it works* reports how often a "1-in-20 bad month" really happened across 1,000+ tests, even when the answer is worse than promised.
+- **Selling uses the same readings as buying.** The AI's news analysis (mood, red-flag factors, chance of a sudden drop, extra swings), the stock's fit for you, whether the plan still holds it, how much of your money sits in it and how close your goals are each add points; the total says *Hold*, *Sell some* or *Sell all*, and why. Sold shares leave at average cost, so booked profit is kept apart from what you still own, and XIRR counts the money taken out.
+- **The paper comes out once a day, in IST.** The first time Vardhan is open on a new date in India (or is still open at midnight IST), it re-reads the headlines. If the feed is empty, blocked or unchanged, the last known headlines and the AI reading built from them stay and keep driving the predictions; The Vardhan Times marks that reading as the last known one.
 - **Diversification is a graph problem.** Stocks with daily-return correlation above 0.6 are linked; picks come off a max-heap but skip anything already in the same BFS cluster.
 
 <details>

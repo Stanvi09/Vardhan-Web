@@ -170,15 +170,24 @@ int  users_add(Users *us, const char *name, const char *pin);  /* -1 if taken or
 bool users_check(const Users *us, int i, const char *pin);
 
 /* portfolio.c - money actually invested (LINKED LIST of transactions) */
-typedef struct Txn { int date; char sym[16]; double amount, price; struct Txn *next; } Txn;
+/* A buy puts `amount` rupees in at `price`; a sell takes `amount` rupees out at `price`.
+ * Units are amount / price. Sold units leave at their average cost (realised profit). */
+enum { TXN_BUY = 0, TXN_SELL = 1 };
+typedef struct Txn { int date; char sym[16]; double amount, price; int kind; struct Txn *next; } Txn;
 typedef struct { Txn *head; int n; } Portfolio;
-typedef struct { char sym[16]; double invested, value; } Holding;
+typedef struct { char sym[16]; double invested, value, units, realised; } Holding;   /* invested = cost of what you still hold */
 long   port_days(int a, int b);
 int    price_index(const Stock *s, int date);                       /* binary search */
 int    port_today(const Universe *u);
 int    port_months_ago(const Universe *u, int months);
 Txn   *port_add(Portfolio *p, Universe *u, int date, const char *sym, double amount);
+Txn   *port_sell(Portfolio *p, Universe *u, int date, const char *sym, double amount);   /* NULL if you don't hold that much then */
+double port_price(const Universe *u, const char *sym, int date);   /* price on a date (deposits: a 7% growth index) */
+double port_held_value(const Universe *u, const Portfolio *p, const char *sym, int date);
+double port_realised(const Universe *u, const Portfolio *p);      /* profit or loss already booked by selling */
+bool   port_valid(const Universe *u, const Portfolio *p);         /* no sale is bigger than what was held that day */
 bool   port_remove(Portfolio *p, Txn *t);
+bool   port_remove_checked(const Universe *u, Portfolio *p, Txn *t); /* refuses if a later sale would then be impossible */
 void   port_free(Portfolio *p);
 double txn_value(const Universe *u, const Txn *t, int date);
 void   port_totals(const Universe *u, const Portfolio *p, double *invested, double *value);
@@ -187,6 +196,12 @@ double port_xirr(const Universe *u, const Portfolio *p, bool *ok);
 int    port_history(const Universe *u, const Portfolio *p, double *val, double *inv, int n);
 bool   port_save(const Portfolio *p, const char *dir, const char *file);
 void   port_load(Portfolio *p, const char *dir, const char *file);
+
+/* advisor.c */
+/* Should you sell something you hold? Reads the AI's news analysis, the plan and your goals. */
+enum { SELL_HOLD = 0, SELL_SOME = 1, SELL_ALL = 2 };
+typedef struct { int action; double amount; int score; char headline[140]; char reasons[5][220]; int nreasons; char basis[96]; } SellAdvice;
+void  advisor_sell_check(Universe *u, const Profile *pr, const Plan *plan, const Holding *h, double port_value, SellAdvice *out);
 
 /* alerts.c - price and news alerts, most urgent first (MAX-HEAP) */
 #define MAX_ALERTS 32

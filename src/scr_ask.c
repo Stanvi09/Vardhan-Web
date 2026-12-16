@@ -65,7 +65,36 @@ void chat_send(App *a, const char *q) {
     { const char *kw[] = { "portfolio", "invested", "my investments", "how am i doing", "how is my", "profit", "returns" };
       for (size_t i = 0; i < sizeof kw / sizeof kw[0]; i++) { const char *p = q; size_t L = strlen(kw[i]);
         for (; *p; p++) { size_t j = 0; while (j < L && p[j] && (p[j] | 32) == (kw[i][j] | 32)) j++; if (j == L) { about_port = true; break; } } } }
-    if (about_port) {
+    /* "should I sell X?" is answered from Vardhan's sell reading of what you hold */
+    bool about_sell = false;
+    { const char *p = q; for (; *p; p++) if ((p[0] | 32) == 's' && (p[1] | 32) == 'e' && (p[2] | 32) == 'l' && (p[3] | 32) == 'l') { about_sell = true; break; } }
+    if (about_sell && a->port.n) {
+        Holding hs[24]; int nh = port_holdings(a->u, &a->port, hs, 24);
+        int ids[8], ni = chat_find_stocks(a->u, q, ids, 8), k = 0;
+        k += snprintf(ans + k, sizeof ans - k, ni ? "Here's my reading on selling:" : "Here's my sell reading for everything you hold:");
+        int shown = 0, nsell = 0; char holds[400] = ""; int hk = 0;
+        for (int i = 0; i < nh && k < (int)sizeof ans - 300; i++) {
+            bool named = !ni; for (int j = 0; j < ni; j++) named |= !strcmp(a->u->s[ids[j]].sym, hs[i].sym);
+            if (!named) continue;
+            SellAdvice sa; sell_advice_for(a, hs[i].sym, &sa); shown++;
+            if (sa.action == SELL_HOLD && !ni) {           /* the whole portfolio: list the holds briefly */
+                if (hk < (int)sizeof holds - 40) hk += snprintf(holds + hk, sizeof holds - hk, "%s%s", hk ? ", " : "", strcmp(hs[i].sym, "DEPOSIT") ? hs[i].sym : "your deposit");
+                continue;
+            }
+            nsell += sa.action != SELL_HOLD;
+            k += snprintf(ans + k, sizeof ans - k, "\n- **%s**: %s", sa.headline, sa.nreasons ? sa.reasons[0] : "");
+            if (sa.action != SELL_HOLD) k += snprintf(ans + k, sizeof ans - k, " Suggested: sell %s.", inr(sa.amount));
+        }
+        if (!ni && !nsell) k += snprintf(ans + k, sizeof ans - k, "\n- Nothing you hold needs selling right now.");
+        if (holds[0]) k += snprintf(ans + k, sizeof ans - k, "\n- Hold: %s.", holds);
+        for (int j = 0; j < ni && k < (int)sizeof ans - 200; j++) {
+            bool held = false; for (int i = 0; i < nh; i++) held |= !strcmp(a->u->s[ids[j]].sym, hs[i].sym);
+            if (!held) k += snprintf(ans + k, sizeof ans - k, "\n- You don't hold %s, so there's nothing to sell.", a->u->s[ids[j]].sym);
+        }
+        if (shown) k += snprintf(ans + k, sizeof ans - k, "\nTo sell, press **Sell** on Home. Education only, not investment advice.");
+        int h = (int)strlen(history);
+        snprintf(history + h, sizeof history - h, "SELL READINGS: %.900s\n", ans);
+    } else if (about_port) {
         double inv, val; port_totals(a->u, &a->port, &inv, &val);
         int k = 0;
         if (!a->port.n) k = snprintf(ans, sizeof ans, "You haven't recorded any investments yet. On Home, press \"Invest my plan\" or \"Add investment\", and I'll track what it's worth every day.");

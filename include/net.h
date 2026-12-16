@@ -51,11 +51,19 @@ int  net_pending_type(int type);
 void open_file(const char *path);               /* how many jobs of a kind are queued or running */
 const char *net_current(void);           /* what the worker is doing now */
 
+/* India Standard Time (UTC+5:30), whatever the computer's or browser's own zone.
+ * The news is refreshed once per IST day and every date Vardhan writes is IST. */
+#define IST_OFFSET (5 * 3600 + 30 * 60)
+int  ist_today(void);                                      /* YYYYMMDD in IST */
+void ist_format(char *out, int n, const char *fmt);        /* strftime, in IST */
+bool ist_is_today(const char *when);                       /* "16 Dec 2026" is today's IST date? */
+
 void settings_load(AiSettings *s, const char *dir);
 void settings_save(const AiSettings *s, const char *dir);
 bool net_ai_ready(const AiSettings *s);     /* an AI is chosen and can answer */
 
 /* exposed for tests */
+int  net_store_headlines(const char *path, char titles[][220], char sources[][60], char dates[][40], int n);
 int  net_parse_rss(const char *xml, char titles[][220], char sources[][60], char dates[][40], int max);
 bool net_parse_analysis_json(const char *json, Analysis *a);
 bool net_parse_yahoo(const char *json, int *dates, float *closes, int *n, int max);
